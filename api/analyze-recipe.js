@@ -1,4 +1,6 @@
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024
+const MAX_REQUEST_BYTES = 4000000
+const MAX_IMAGES = 5
 const usage = new Map()
 const MAX_REQUESTS_PER_HOUR = 10
 
@@ -31,10 +33,11 @@ const schema = {
       type: 'object', additionalProperties: false,
       properties: {
         found: { type: 'boolean' },
+        image_index: { type: 'integer' },
         x: { type: 'integer' }, y: { type: 'integer' },
         width: { type: 'integer' }, height: { type: 'integer' },
       },
-      required: ['found', 'x', 'y', 'width', 'height'],
+      required: ['found', 'image_index', 'x', 'y', 'width', 'height'],
     },
     steps: {
       type: 'array',
@@ -100,12 +103,21 @@ export default async function handler(req, res) {
     return res.status(503).json({ error: 'Impossible de vérifier vos droits pour le moment.' })
   }
 
-  const image = req.body?.image
-  if (typeof image !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(image)) {
-    return res.status(400).json({ error: 'Image invalide.' })
+  const images = req.body?.images ?? (req.body?.image ? [req.body.image] : [])
+  if (!Array.isArray(images) || images.length < 1 || images.length > MAX_IMAGES) {
+    return res.status(400).json({ error: 'Sélectionnez de 1 à 5 images.' })
   }
-  const base64 = image.slice(image.indexOf(',') + 1)
-  if (Math.ceil(base64.length * 3 / 4) > MAX_IMAGE_BYTES) return res.status(413).json({ error: 'Image trop volumineuse. Choisissez une image de moins de 3 Mo.' })
+  for (const image of images) {
+    if (typeof image !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)) {
+      return res.status(400).json({ error: 'Image invalide.' })
+    }
+    if (Math.ceil(image.slice(image.indexOf(',')+1).length*3/4) > MAX_IMAGE_BYTES) {
+      return res.status(413).json({ error: 'Image trop volumineuse.' })
+    }
+  }
+  if (Buffer.byteLength(JSON.stringify(req.body)) > MAX_REQUEST_BYTES) {
+    return res.status(413).json({ error: 'Images trop volumineuses pour une seule analyse.' })
+  }
 
   try {
     const response = await fetch('https://api.openai.com/v1/responses', {
@@ -116,8 +128,8 @@ export default async function handler(req, res) {
         input: [{
           role: 'user',
           content: [
-            { type: 'input_text', text: 'Extrais fidèlement cette recette imprimée. N’invente aucune information absente. Utilise une chaîne vide ou null selon le schéma lorsqu’une donnée n’est pas visible. Conserve les quantités exactement comme imprimées, notamment les fractions (1/4, 1/3, 1 1/2), sans les convertir en décimales. Si la quantité est absente, utilise une chaîne vide. Convertis les durées en minutes. Sépare les ingrédients et les étapes dans leur ordre d’origine. Repère la photo principale du plat (pas les petits pictogrammes). Si elle est clairement présente, fournis son rectangle x, y, width, height en coordonnées normalisées 0 à 1000 relatives à l’image entière; ne recadre pas le texte. Si aucune illustration identifiable, found=false et coordonnées à zéro. La difficulté ne doit être renseignée que si elle est explicitement indiquée.' },
-            { type: 'input_image', image_url: image, detail: 'high' },
+            { type: 'input_text', text: 'Extrais fidèlement une seule recette à partir des images fournies dans leur ordre. Elles représentent des parties consécutives de la même recette. Fusionne les informations complémentaires, évite les doublons dus aux zones qui se chevauchent, garde les ingrédients et étapes distincts dans leur ordre; ne mélange pas une autre recette visible sur une page. N’invente aucune information absente. Utilise une chaîne vide ou null selon le schéma lorsqu’une donnée n’est pas visible. Conserve les quantités exactement comme imprimées, notamment les fractions (1/4, 1/3, 1 1/2), sans les convertir en décimales. Si la quantité est absente, utilise une chaîne vide. Convertis les durées en minutes. Sépare les ingrédients et les étapes dans leur ordre d’origine. Repère la photo principale du plat (pas les petits pictogrammes). Si elle est clairement présente, fournis son rectangle x, y, width, height en coordonnées normalisées 0 à 1000 relatives à l’image sur laquelle se trouve le plat; indique image_index (index de cette image, 0 pour la première, 1 pour la deuxième, etc.); ne recadre pas le texte. Si aucune illustration identifiable, found=false, image_index=0 et coordonnées à zéro. La difficulté ne doit être renseignée que si elle est explicitement indiquée.' },
+            ...images.flatMap((image,index) => [{type:'input_text',text:'Image '+index},{ type: 'input_image', image_url: image, detail: 'high' }]),
           ],
         }],
         text: { format: { type: 'json_schema', name: 'recipe_scan', strict: true, schema } },
@@ -134,3 +146,4 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: 'Impossible d’analyser cette recette pour le moment.' })
   }
 }
+
