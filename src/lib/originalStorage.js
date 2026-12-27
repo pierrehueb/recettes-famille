@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import { registerAndUploadOriginal } from './scanOriginalUpload.js'
 
 async function request(action, recipeId, details = {}) {
   const { data: { session } } = await supabase.auth.getSession()
@@ -20,22 +21,6 @@ export async function uploadR2Original(recipeId,file) {
 }
 
 
-export async function storeScanOriginal(recipeId, file, metadata) {
-  const mimeType = file.type
-  const signed = await request('upload',recipeId,{mimeType,size:file.size})
-  const { data, error } = await supabase.from('media').insert({
-    ...metadata, recipe_id:recipeId, storage_path:signed.path, media_type:'scan',
-    mime_type:mimeType, original_filename:file.name || 'recette-originale'
-  }).select('id').single()
-  if (error) throw error
-  try {
-    const result = await fetch(signed.url,{method:'PUT',headers:{'Content-Type':mimeType},body:file})
-    if (!result.ok) throw new Error('Envoi du document vers R2 impossible.')
-    return signed.path
-  } catch (error) {
-    // The row exists, so the existing authorized delete endpoint can remove the object.
-    await deleteR2Original(recipeId,signed.path).catch(()=>{})
-    await supabase.from('media').delete().eq('id',data.id)
-    throw error
-  }
+export function storeScanOriginal(recipeId, file, metadata) {
+  return registerAndUploadOriginal({ client: supabase, request }, recipeId, file, metadata)
 }
